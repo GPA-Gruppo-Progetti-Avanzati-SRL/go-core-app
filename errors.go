@@ -1,9 +1,12 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
+	"github.com/GPA-Gruppo-Progetti-Avanzati-SRL/tpm-common/util"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -70,6 +73,10 @@ type Error struct {
 	// della risposta HTTP e il documento persistito restano identici a prima.
 	// Serve solo a rendere attraversabile la catena con errors.Is/errors.As.
 	cause error
+
+	// ts è l'istante di costruzione (RFC3339), esposto solo da GetTs per util.TpmError. Non
+	// esportato per la stessa ragione di cause: il payload JSON/bson non cambia.
+	ts string
 }
 
 // Error ritorna il Message. Se il Message è vuoto (TechnicalError().WithCode(c), senza causa né
@@ -171,6 +178,7 @@ func TechnicalError() *Error {
 		StatusCode: 500,
 		Ambit:      AppName,
 		Code:       "TECH500",
+		ts:         now(),
 	}
 }
 
@@ -180,6 +188,7 @@ func BusinessError() *Error {
 		StatusCode: 422,
 		Ambit:      AppName,
 		Code:       "BUS422",
+		ts:         now(),
 	}
 }
 
@@ -194,6 +203,7 @@ func NotFoundError() *Error {
 		Ambit:      AppName,
 		Code:       "NOT-FOUND",
 		Message:    "Oggetto non trovato",
+		ts:         now(),
 	}
 }
 
@@ -238,4 +248,86 @@ func (e AmbitErrors) Business(code string) *Error {
 // NotFound è NotFoundError() con l'ambito della libreria: codice NOT-FOUND e messaggio di default.
 func (e AmbitErrors) NotFound() *Error {
 	return NotFoundError().WithAmbit(e.Ambit)
+}
+
+// --- Interoperabilità con tpm-common -------------------------------------------------------
+//
+// *Error soddisfa util.TpmError, così un core.Error si passa a codice che si aspetta un TpmError
+// (le librerie tpm-*) senza conversioni; FromTpm fa il giro opposto. tpm-common non viene toccato:
+// è core.Error ad adattarsi all'interfaccia.
+//
+// La Category di tpm-common è l'Ambit: nessun modulo GPA legge le categorie di tpm come classi di
+// gestione (fatal/system/error), mentre l'ambito è il dato che un core.Error ha già e che dice da
+// dove viene l'errore. Conseguenza voluta: un ErrorPolicy configurato su fatal/system/error non
+// trova un core.Error e ricade sulla policy di default.
+
+var _ util.TpmError = (*Error)(nil)
+
+func now() string { return time.Now().Format(time.RFC3339) }
+
+// GetStatusCode è StatusCode, per util.TpmError.
+func (m *Error) GetStatusCode() int { return m.StatusCode }
+
+// GetErrCode è Code, per util.TpmError.
+func (m *Error) GetErrCode() string { return m.Code }
+
+// GetCategory è l'Ambit, per util.TpmError.
+func (m *Error) GetCategory() string { return m.Ambit }
+
+// GetTs è l'istante di costruzione in RFC3339 (vuoto per un Error costruito come letterale), per
+// util.TpmError.
+func (m *Error) GetTs() string { return m.ts }
+
+// ErrorPolicy sceglie la policy per categoria, cioè per Ambit (vedi GetCategory), delegando a
+// util.ErrorPolicyByCategory.
+func (m *Error) ErrorPolicy(ps []util.OnCategoryErrorPolicy, defPolicy string) (string, error) {
+	return util.ErrorPolicyByCategory(m.GetCategory(), ps, defPolicy)
+}
+
+// FromTpm converte in *Error un errore che arriva da una libreria tpm-*, per le app che devono
+// ritornare (*T, *core.Error):
+//
+//	if err := tpmClient.Do(...); err != nil {
+//		return nil, core.FromTpm(err)
+//	}
+//
+// Un *Error già presente nella catena è ritornato com'è. Un util.TpmError ne conserva status,
+// codice e timestamp; la categoria diventa l'Ambit, salvo che sia vuota o una delle tre categorie
+// di gestione di tpm-common (fatal, system, error — "error" è il default di NewTpmError), che come
+// ambito non direbbero nulla: lì l'Ambit resta AppName. Qualunque altro errore diventa un
+// TechnicalError. L'errore originale è sempre la causa (errors.Is/errors.As lo raggiungono). nil → nil.
+func FromTpm(err error) *Error {
+	if err == nil {
+		return nil
+	}
+	var ce *Error
+	if errors.As(err, &ce) {
+		return ce
+	}
+	var te util.TpmError
+	if !errors.As(err, &te) {
+		return TechnicalError().WithCause(err)
+	}
+	e := TechnicalError()
+	// TpmError.Error() è "[categoria:codice] testo": come Message ripeterebbe Ambit e Code, che nel
+	// body sono già campi. Il messaggio è il testo dell'errore avvolto, se c'è.
+	if inner := errors.Unwrap(te); inner != nil {
+		e.Message = inner.Error()
+	}
+	e.WithCause(err)
+	if sc := te.GetStatusCode(); sc != 0 {
+		e.StatusCode = sc
+	}
+	if c := te.GetErrCode(); c != "" {
+		e.Code = c
+	}
+	if ts := te.GetTs(); ts != "" {
+		e.ts = ts
+	}
+	switch c := te.GetCategory(); c {
+	case "", util.ErrorCategoryFatal, util.ErrorCategorySystem, util.ErrorCategoryError:
+	default:
+		e.Ambit = c
+	}
+	return e
 }

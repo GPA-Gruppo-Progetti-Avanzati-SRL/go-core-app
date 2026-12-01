@@ -1,6 +1,7 @@
 package core
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -226,5 +227,60 @@ func TestReadConfig_NonToccaLaViperGlobale(t *testing.T) {
 	}
 	if viper.IsSet("log.level") {
 		t.Fatal("i default di ReadConfig sono finiti nella viper globale")
+	}
+}
+
+// Un ${VAR} che tpm-common non ha sostituito (variabile non definita) ferma l'avvio e l'errore nomina
+// chiave e variabile; prima restava il letterale, cioè una password o un token "${VAR}".
+func TestReadConfig_VariabileNonDefinitaFermaLAvvio(t *testing.T) {
+	keepLogLevel(t)
+	var cfg struct {
+		Db struct {
+			Password string   `mapstructure:"password"`
+			Hosts    []string `mapstructure:"hosts"`
+		} `mapstructure:"db"`
+	}
+	yml := "log:\n  ignore: true\nconfig:\n  db:\n    password: ${CORE_TEST_UNDEF_PWD}\n    hosts: [\"a\", \"x-${CORE_TEST_UNDEF_HOST}\"]\n"
+	err := ReadConfig(yml, "CORE_TEST_NO_SUCH_ENV", &cfg)
+	if err == nil {
+		t.Fatal("atteso un errore per le variabili non definite")
+	}
+	for _, want := range []string{"config.db.password: CORE_TEST_UNDEF_PWD", "config.db.hosts[1]: CORE_TEST_UNDEF_HOST"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("l'errore deve contenere %q: %v", want, err)
+		}
+	}
+}
+
+func TestReadConfig_VariabileDefinitaOCommentata(t *testing.T) {
+	keepLogLevel(t)
+	t.Setenv("CORE_TEST_DEF_PWD", "segreto")
+	var cfg struct {
+		Password string `mapstructure:"password"`
+	}
+	yml := "log:\n  ignore: true\n# vecchio: ${CORE_TEST_UNDEF_IN_COMMENT}\nconfig:\n  password: ${CORE_TEST_DEF_PWD}\n"
+	if err := ReadConfig(yml, "CORE_TEST_NO_SUCH_ENV", &cfg); err != nil {
+		t.Fatalf("ReadConfig: %v", err)
+	}
+	if cfg.Password != "segreto" {
+		t.Fatalf("password = %q", cfg.Password)
+	}
+}
+
+// Il controllo vale anche per il file esterno (APP_CONFIG_FILE_PATH), che passa da un'altra
+// funzione di tpm-common.
+func TestReadConfig_VariabileNonDefinitaNelFileEsterno(t *testing.T) {
+	keepLogLevel(t)
+	f := t.TempDir() + "/config.yml"
+	if err := os.WriteFile(f, []byte("log:\n  ignore: true\nconfig:\n  token: ${CORE_TEST_UNDEF_TOKEN}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CORE_TEST_CFG_FILE", f)
+	var cfg struct {
+		Token string `mapstructure:"token"`
+	}
+	err := ReadConfig("", "CORE_TEST_CFG_FILE", &cfg)
+	if err == nil || !strings.Contains(err.Error(), "config.token: CORE_TEST_UNDEF_TOKEN") {
+		t.Fatalf("atteso errore su config.token, got %v", err)
 	}
 }

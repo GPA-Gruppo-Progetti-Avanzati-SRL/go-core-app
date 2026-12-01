@@ -63,6 +63,14 @@ Ambit: `go-core-app` (costante `core.Ambit`).
   cioè buttava via il codice appena calcolato. Ora rimbalzano l'errore interno così com'è —
   stesso tipo, codice conservato.
 
+## Interoperabilità con tpm-common
+
+`*core.Error` soddisfa `util.TpmError` (tpm-common ≥ v0.2.4): `GetErrCode` = `Code`,
+`GetStatusCode` = `StatusCode`, **`GetCategory` = `Ambit`**. `core.FromTpm(err)` converte un
+TpmError in `*core.Error` conservandone codice e status — i codici dei TpmError restano quelli della
+libreria tpm-* che li emette, non entrano in questo catalogo. Dettagli nel README, sezione
+"Interoperabilità con tpm-common".
+
 ## Errori sentinella del lock
 
 Non sono più qui: `ErrNotAcquired` ed `ErrLockLost` sono di **go-core-locker** (`corelock`), col

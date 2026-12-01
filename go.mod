@@ -3,8 +3,8 @@ module github.com/GPA-Gruppo-Progetti-Avanzati-SRL/go-core-app
 go 1.27.4
 
 require (
-	github.com/GPA-Gruppo-Progetti-Avanzati-SRL/tpm-common v0.1.99
-	github.com/KimMachineGun/automemlimit v1.0.1
+	github.com/GPA-Gruppo-Progetti-Avanzati-SRL/tpm-common v0.2.4
+	github.com/KimMachineGun/automemlimit v1.0.2
 	github.com/go-playground/locales v0.14.2
 	github.com/go-playground/universal-translator v0.18.2
 	github.com/go-playground/validator/v10 v10.30.6

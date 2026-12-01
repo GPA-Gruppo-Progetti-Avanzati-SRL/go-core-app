@@ -119,6 +119,16 @@ Normalmente non si chiama a mano: lo fa `Boot`. Ogni guasto — file illeggibile
 `log.level` assente vale `info`: prima la stringa vuota diventava `NoLevel`, cioè un livello sopra
 Fatal, e ogni `log.Fatal` successivo usciva senza stampare nulla.
 
+**Una `${VAR}` non definita ferma l'avvio.** La sostituzione di tpm-common rimpiazza solo le
+variabili che esistono e lascia il letterale delle altre: senza `MONGODB_PWD_ENV` la password
+diventava la stringa `${MONGODB_PWD_ENV}`, e il guasto arrivava come un'autenticazione fallita al
+primo uso (o, per un token, non arrivava affatto). Ora `ReadConfig` cerca i residui con
+`util.ConfigValueRegexp` — la regex con cui tpm-common sostituisce — sui **valori** letti da viper
+(un `${VAR}` in un commento YAML non conta) e ritorna un errore che elenca `chiave: VARIABILE`
+(`config.services.mongo.password: MONGODB_PWD_ENV`), senza stampare valori. Non c'è una sintassi per
+le variabili facoltative: in locale la variabile si esporta, o si punta a un file di config con
+`APP_CONFIG_FILE_PATH`. **Breaking a runtime**: un'app che partiva con variabili mancanti ora non parte.
+
 **`ReadConfig` usa un'istanza viper propria**, non quella globale del package `viper`. La globale
 sopravviveva alla chiamata: una seconda `ReadConfig` nello stesso processo ne ereditava i default, e il
 CLI (`cli.Execute`, che faceva `viper.Unmarshal` sulla stessa globale) poteva trovarsi la config
@@ -247,6 +257,39 @@ if appErr != nil {
 ```
 
 Nelle API `coreapi.ManageBusinessError()` converte il `core.Error` in una error response Huma.
+
+### Interoperabilità con tpm-common (`util.TpmError`)
+
+`*core.Error` **soddisfa `util.TpmError`** di tpm-common, quindi si passa senza conversioni a codice
+che si aspetta un TpmError (le librerie tpm-*):
+
+| `util.TpmError` | `core.Error` |
+|---|---|
+| `GetStatusCode()` | `StatusCode` |
+| `GetErrCode()` | `Code` |
+| `GetCategory()` | **`Ambit`** |
+| `GetTs()` | istante di costruzione (RFC3339, campo non esportato: il JSON non cambia) |
+| `ErrorPolicy(ps, def)` | `util.ErrorPolicyByCategory(Ambit, ps, def)` |
+| `Error()` | invariato: il `Message` |
+
+La categoria è l'ambito: le categorie di gestione di tpm-common (`fatal`/`system`/`error`) non le
+legge nessun modulo GPA, mentre l'ambito dice da dove viene l'errore. Un `ErrorPolicy` configurato su
+quelle tre non trova quindi un `core.Error` e ricade sul default.
+
+Il giro opposto è **`core.FromTpm(err)`**, per un'app che chiama una libreria tpm-* e ritorna
+`(*T, *core.Error)`:
+
+```go
+if err := tpmClient.Do(ctx); err != nil {
+    return nil, core.FromTpm(err)   // status, codice e timestamp del TpmError; causa = err
+}
+```
+
+Un `*core.Error` nella catena torna com'è; un TpmError diventa un `core.Error` col suo status, codice
+e timestamp, la categoria come `Ambit` (salvo che sia vuota o `fatal`/`system`/`error`: lì resta
+`AppName`) e come `Message` il testo dell'errore avvolto, senza il prefisso `[categoria:codice]` di
+`TpmError.Error()`; ogni altro errore diventa un `TechnicalError`; `nil` → `nil`. In go-core-api un
+TpmError ritornato da un handler esce come `DefaultError` col suo status invece di un 500.
 
 ---
 

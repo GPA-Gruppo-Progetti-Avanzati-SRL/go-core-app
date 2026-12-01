@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,9 @@ func ReadConfig(projectConfigFile, ConfigFileEnvVar string, appconfig any) error
 	if verr := v.ReadConfig(cfgFileReader); verr != nil {
 		return fmt.Errorf("unable to read config: %w", verr)
 	}
+	if err := checkUnresolvedVars(v.AllSettings()); err != nil {
+		return err
+	}
 	if err := v.Unmarshal(&config); err != nil {
 		return fmt.Errorf("unable to decode config: %w", err)
 	}
@@ -130,6 +134,53 @@ func ReadConfig(projectConfigFile, ConfigFileEnvVar string, appconfig any) error
 	}
 
 	return nil
+}
+
+// checkUnresolvedVars ferma l'avvio se un valore della config contiene ancora un ${VAR}.
+//
+// La sostituzione di tpm-common (util.ResolveConfigValueTo*) rimpiazza solo le variabili definite
+// e lascia il letterale delle altre: un `password: ${MONGODB_PWD_ENV}` senza la variabile diventava
+// la password "${MONGODB_PWD_ENV}", e un `token: ${TRIGGER_TOKEN}` un token scritto nel repo. Il
+// guasto si manifestava lontano dalla causa — un'autenticazione fallita al primo uso — o non si
+// manifestava affatto.
+//
+// Il residuo si cerca con util.ConfigValueRegexp, la stessa regex con cui tpm-common sostituisce,
+// così "non risolta" significa esattamente "che tpm-common non ha sostituito". Si guardano i valori
+// già letti da viper e non il testo del file: un ${VAR} in un commento YAML non conta, e l'errore
+// nomina la chiave. Il valore non si stampa (è il letterale della variabile, ma a fianco potrebbe
+// esserci un segreto già risolto), solo chiave e variabile.
+func checkUnresolvedVars(settings map[string]any) error {
+	var found []string
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			for k, sub := range t {
+				walk(joinKey(path, k), sub)
+			}
+		case []any:
+			for i, sub := range t {
+				walk(fmt.Sprintf("%s[%d]", path, i), sub)
+			}
+		case string:
+			for _, m := range util.ConfigValueRegexp.FindAllStringSubmatch(t, -1) {
+				found = append(found, path+": "+m[2])
+			}
+		}
+	}
+	walk("", settings)
+	if len(found) == 0 {
+		return nil
+	}
+	slices.Sort(found)
+	return fmt.Errorf("variabili d'ambiente non definite nella config (chiave: variabile): %s", strings.Join(found, ", "))
+}
+
+func joinKey(path, k string) string {
+	if path == "" {
+		return k
+	}
+	return path + "." + k
 }
 
 // parseLogLevel accetta sia il nome del livello ("debug", "INFO") sia il suo valore numerico
